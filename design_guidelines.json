@@ -1,0 +1,102 @@
+{
+  "app_name": "Plugs Locaux",
+  "theme": "Dark",
+  "archetype": "Swiss & High-Contrast (Adapted for Dark Mode Mobile)",
+  "design_philosophy": "Modern, minimal, fluid, and fast. Inspired by Uber Eats and Trustpilot but tailored for a localized community vibe. Focuses on high legibility, immediate geolocation context, and strong trust signals via community reviews.",
+  "colors": {
+    "background_main": "#09090B",
+    "surface_primary": "#18181B",
+    "surface_secondary": "#27272A",
+    "accent_primary": "#10B981",
+    "accent_secondary": "#059669",
+    "text_primary": "#FAFAFA",
+    "text_secondary": "#A1A1AA",
+    "text_muted": "#71717A",
+    "border": "#27272A",
+    "rating_star": "#F59E0B",
+    "error": "#EF4444",
+    "map_dark_water": "#000000",
+    "map_dark_land": "#141414"
+  },
+  "typography": {
+    "font_family_headings": "Outfit",
+    "font_family_body": "Manrope",
+    "rules": {
+      "h1": "text-3xl font-bold tracking-tight text-white",
+      "h2": "text-2xl font-bold tracking-tight text-white",
+      "h3": "text-xl font-semibold text-white",
+      "body": "text-base font-normal text-zinc-400 leading-relaxed",
+      "small": "text-sm font-medium text-zinc-500 uppercase tracking-widest"
+    }
+  },
+  "layout_spacing": {
+    "screen_padding": "p-4 or p-6",
+    "card_radius": "rounded-2xl",
+    "button_radius": "rounded-xl",
+    "item_gap": "gap-4",
+    "section_gap": "gap-8"
+  },
+  "components": {
+    "map": {
+      "style": "Always use a custom dark JSON style for react-native-maps to blend seamlessly with the app's dark theme. Remove POIs that clutter the view. Highlight 'Plugs' with custom vibrant markers (#10B981)."
+    },
+    "bottom_tabs": {
+      "style": "Solid dark background (#09090B) with a subtle 1px top border (#27272A). Active icon color: #10B981, Inactive: #71717A."
+    },
+    "cards": {
+      "style": "Flat design, no heavy shadows. Background #18181B, border 1px solid #27272A. Overlap content sparingly. If placing text over an image, use a gradient overlay (black/70 to transparent) from the bottom."
+    },
+    "buttons": {
+      "primary": "Background #10B981, Text #09090B (High contrast). Font bold.",
+      "secondary": "Background transparent, Border 1px solid #27272A, Text #FAFAFA."
+    },
+    "inputs": {
+      "style": "Background #18181B, Border 1px solid #27272A, Text #FAFAFA, Placeholder #71717A, Focus border #10B981."
+    }
+  },
+  "image_urls": [
+    {
+      "category": "vendor_cover",
+      "url": "https://images.unsplash.com/photo-1688148484023-b56a9b91525a?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDF8MHwxfHNlYXJjaHwyfHx1cmJhbiUyMHN0cmVldHdlYXIlMjBzaG9wJTIwdmludGFnZSUyMGNsb3RoaW5nfGVufDB8fHx8MTc3ODY5MzE4Nnww&ixlib=rb-4.1.0&q=85",
+      "description": "Urban streetwear vintage shop rack (Use for plug cover photo)"
+    },
+    {
+      "category": "vendor_cover",
+      "url": "https://images.unsplash.com/photo-1552526430-7db3969b6aff?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1NzZ8MHwxfHNlYXJjaHwzfHxiYXJiZXIlMjBzaG9wJTIwbW9kZXJuJTIwbmVvbiUyMGRhcmt8ZW58MHx8fHwxNzc4NjkzMTg2fDA&ixlib=rb-4.1.0&q=85",
+      "description": "Modern dark neon barber shop sign (Use for plug cover photo)"
+    },
+    {
+      "category": "vendor_cover",
+      "url": "https://images.unsplash.com/photo-1731341869962-9967546259af?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDF8MHwxfHNlYXJjaHwzfHx1cmJhbiUyMHN0cmVldHdlYXIlMjBzaG9wJTIwdmludGFnZSUyMGNsb3RoaW5nfGVufDB8fHx8MTc3ODY5MzE4Nnww&ixlib=rb-4.1.0&q=85",
+      "description": "Man standing in front of clothing rack"
+    },
+    {
+      "category": "user_avatar",
+      "url": "https://images.unsplash.com/photo-1775900047638-24e8e6fc61a7?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzNzl8MHwxfHNlYXJjaHwxfHxwb3J0cmFpdCUyMHlvdW5nJTIwcGVyc29uJTIwdXJiYW4lMjBsaWdodGluZ3xlbnwwfHx8fDE3Nzg2OTMxODZ8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Young woman in leather jacket with neon lighting"
+    },
+    {
+      "category": "user_avatar",
+      "url": "https://images.unsplash.com/photo-1726140871959-89036cd0d6a3?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzNzl8MHwxfHNlYXJjaHwzfHxwb3J0cmFpdCUyMHlvdW5nJTIwcGVyc29uJTIwdXJiYW4lMjBsaWdodGluZ3xlbnwwfHx8fDE3Nzg2OTMxODZ8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Young man in urban environment"
+    }
+  ],
+  "instructions_to_main_agent": {
+    "stack": "React Native Expo, nativewind (Tailwind for RN) if configured, otherwise standard StyleSheet mapping Tailwind specs.",
+    "testing": "All touchable elements, inputs, and key text must have a testID attribute (e.g., testID='login-button'). Note: React Native uses testID instead of data-testid.",
+    "navigation": "Use React Navigation (bottom tabs).",
+    "ui_library": "Since this is React Native, DO NOT use Shadcn/UI for web. Build custom components following the styling guidelines above.",
+    "icons": "Use @expo/vector-icons (Lucide/Feather/IonIcons).",
+    "map": "Implement react-native-maps. Add a custom dark JSON to the customMapStyle prop.",
+    "screens": [
+      "Auth (Login/Register) - Dark, sleek form, bold branding.",
+      "Home (Map & Feed) - Map takes top 50-60%, bottom is a draggable bottom sheet or fixed list of nearest 'plugs' and categories.",
+      "Search - Input with filters (Category, Distance, Rating) and list results.",
+      "Plug Detail - Large hero image, rating overview, action buttons (compare, direction, review), and a list of reviews.",
+      "Add Review - Star rating selector (1-5), text input, image upload button.",
+      "Compare - Split screen or table layout comparing 2 plugs on metrics.",
+      "Profile/Rankings - Gamified user profile with reputation score and list of top plugs locally."
+    ],
+    "critical_reminder": "This is a French application. All UI text, placeholders, and buttons MUST be in French. Focus on 'fluidité' and 'rapidité'. Avoid unnecessary heavy animations that slow down the mobile experience."
+  }
+}

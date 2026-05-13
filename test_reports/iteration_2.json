@@ -1,0 +1,49 @@
+{
+  "summary": "Iteration 2 backend testing for Plugs Locaux admin extensions. 82/82 pytest tests pass (100%) — 43 prior regression + 39 new tests covering all newly added advanced admin endpoints: GET /admin/stats/extended, GET /admin/users?q=, GET /admin/users/{id}/detail, PUT /admin/users/{id} (+ audit), POST /admin/users/{id}/reset-password (+ re-login verified with new password), GET /admin/reviews?q=, PUT /admin/reviews/{id} (note change triggers plug stats recompute), POST /admin/reviews/bulk-delete (recomputes plug stats; 400 on empty list), GET /admin/plugs?q=, PUT /admin/plugs/{id}, GET /admin/audit (sorted by date desc), GET /admin/export/{kind} for users/plugs/reviews/reports/audit (users excludes password; 400 on bad kind). 403/401 enforcement validated on every new route. Existing admin routes (ban, promote, delete user, delete review, approve review, delete plug, reports list, basic stats, admin self-protection) all still pass.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/admin/reviews/bulk-delete", "issue": "Returns count of submitted ids (len(ids)) as 'deleted' even if some ids don't match any review. Consider returning the actual deleted_count from delete_many for accuracy. Cosmetic."},
+      {"endpoint": "PUT /api/admin/users/{id}", "issue": "Does not validate uniqueness of email/pseudo before update — admin could create a duplicate email by accident (database has no unique index). Low priority since admin is trusted, but flag for hardening."},
+      {"endpoint": "PUT /api/admin/users/{id}", "issue": "Reputation accepts any int (no min/max). Consider bounding (e.g., -100..1000) to prevent typos."},
+      {"endpoint": "GET /api/admin/audit", "issue": "No pagination beyond a single 'limit' query (default 200, max not capped). For large audit trails a skip/cursor would be safer."},
+      {"endpoint": "GET /api/admin/export/{kind}", "issue": "Caps at 10000 documents (to_list(10000)) silently. For full export consider streaming or warning when truncated."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_admin_advanced.py",
+    "/app/backend/tests/test_backend_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_admin_advanced.xml",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "No blocking backend action items — all new advanced admin endpoints behave as specified.",
+    "Optional hardening: return real deleted_count from bulk-delete; add uniqueness/value-range validation on PUT /admin/users; add pagination on /admin/audit; bound /admin/export size and signal truncation.",
+    "Expo logs still show package version warnings (async-storage, expo-image-picker, expo-location, expo-secure-store, react-native-maps) and intermittent ngrok tunnel timeouts. Not backend-related; main agent should verify on next frontend pass."
+  ],
+  "critical_code_review_comments": [
+    "server.py grew from 645 → 871 lines. It now exceeds the 700-line guideline. Split recommended: routers/admin_users.py, routers/admin_reviews.py, routers/admin_plugs.py, routers/admin_audit_export.py, routers/admin_stats.py. Models (AdminUserUpdate, AdminReviewUpdate, AdminPlugUpdate) could move to a models/admin.py.",
+    "log_audit is called on every mutating admin action — good. Make sure DB has an index on audit_logs.date for the sort('date', -1) query as the collection grows.",
+    "PUT /admin/users update path: data.dict() is fine but consider .model_dump(exclude_unset=True) for pydantic v2 to also distinguish 'not sent' from 'sent null'.",
+    "AdminPlugUpdate.update does not recompute distance/geo or refresh seeded markers — fine for MVP; flag if map fields ever derive from lat/lng.",
+    "bulk-delete iterates plug_ids and awaits recompute_plug_stats sequentially. OK for small batches; consider asyncio.gather for large ones.",
+    "Export endpoint correctly excludes password for users via projection. ObjectId is correctly excluded everywhere (_id: 0). Datetime objects are stringified via the inline conv() helper.",
+    "Reset-password generates a 13-char password via uuid4.hex[:10] + '!Aa' — meets typical complexity but the hex part is hex-only, not full alphanumeric+symbols. Acceptable for a temp password that user must change."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_admin_advanced.py (created — 39 new tests)"
+  ],
+  "success_rate": {"backend": "100% (82/82)", "frontend": "not tested (per request)"},
+  "seed_data_creation": "Tests create disposable TEST_* users/plugs/reviews and clean them up via admin DELETE endpoints. Some audit log entries persist (by design — audit log should not be cleaned by tests).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend URL https://plug-compare.preview.emergentagent.com/api. Admin admin@plugslocaux.com / Admin2026!. Run: cd /app && pytest backend/tests/ -v. Two test files now: test_backend_api.py (43 base tests) + test_admin_advanced.py (39 new admin tests). Tests are idempotent; TEST_* users are deleted at end of each test. Audit entries accumulate across runs — this is expected. server.py is 871 lines and should be split into routers in a future iteration.",
+  "rca_of_issue": "N/A — no bugs found. All advanced admin endpoints function per spec, including 401/403 gating, audit-log generation on every mutating action, plug-stats recompute on review note change / review bulk-delete, password reset producing a working login, and export endpoint properly excluding _id and password while returning {kind, count, data} (400 on unknown kind)."
+}
