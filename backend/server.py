@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -7,6 +7,7 @@ import os
 import logging
 import math
 import uuid
+import re
 import jwt
 import bcrypt
 from pathlib import Path
@@ -28,21 +29,44 @@ JWT_SECRET = os.environ.get('JWT_SECRET', 'plugs-locaux-secret-key-change-me-in-
 JWT_ALGORITHM = 'HS256'
 JWT_EXPIRE_DAYS = 30
 
+# Current consent version (bump if policy changes -> users must re-accept)
+CONSENT_VERSION = 1
+# Presence threshold: a user is "online" if pinged within last 5 min
+PRESENCE_WINDOW_SECONDS = 300
+
 app = FastAPI(title="Plugs Locaux API")
 api_router = APIRouter(prefix="/api")
 security = HTTPBearer(auto_error=False)
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
 
 # ============= MODELS =============
+class DeviceInfo(BaseModel):
+    os: Optional[str] = None
+    os_version: Optional[str] = None
+    device_model: Optional[str] = None
+    app_version: Optional[str] = None
+
+
 class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6, max_length=100)
     pseudo: str = Field(min_length=2, max_length=50)
+    phone: str = Field(min_length=6, max_length=30)
+    photo: str = Field(min_length=10)  # base64 mandatory
+    device: Optional[DeviceInfo] = None
 
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
+    device: Optional[DeviceInfo] = None
+
+
+class ConsentBody(BaseModel):
+    accepted: bool
 
 
 class UserPublic(BaseModel):
@@ -50,10 +74,14 @@ class UserPublic(BaseModel):
     pseudo: str
     email: str
     photo: Optional[str] = None
+    phone: Optional[str] = None
     reputation: int = 0
     created_at: datetime
     is_admin: bool = False
     banned: bool = False
+    consent_given: bool = False
+    consent_at: Optional[datetime] = None
+    consent_version: int = 0
 
 
 class AuthResponse(BaseModel):
@@ -95,7 +123,7 @@ class ReviewCreate(BaseModel):
     plug_id: str
     note: int = Field(ge=1, le=5)
     commentaire: str = Field(max_length=1000)
-    photos: List[str] = []  # base64 list
+    photos: List[str] = []
     rapidite: int = Field(ge=1, le=5, default=3)
     qualite: int = Field(ge=1, le=5, default=3)
     prix: int = Field(ge=1, le=5, default=3)
@@ -124,7 +152,28 @@ class ReportCreate(BaseModel):
     raison: str
 
 
-# ============= AUTH HELPERS =============
+class ActionLogBody(BaseModel):
+    action_type: str = Field(max_length=50)  # search, view_plug, fav_add, fav_remove, open_compare, etc.
+    target_id: Optional[str] = Field(default=None, max_length=100)
+    detail: Optional[str] = Field(default=None, max_length=200)
+
+
+class PresencePingBody(BaseModel):
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
+class AdminMessageBody(BaseModel):
+    title: str = Field(max_length=80)
+    body: str = Field(max_length=600)
+    severity: str = Field(default="info")  # info | warning | critical
+
+
+class BannedWordBody(BaseModel):
+    word: str = Field(min_length=1, max_length=40)
+
+
+# ============= HELPERS =============
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
@@ -136,13 +185,40 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
-def create_token(user_id: str) -> str:
+def create_token(user_id: str, token_version: int = 0) -> str:
     payload = {
         'user_id': user_id,
+        'tv': token_version,
         'exp': datetime.now(timezone.utc) + timedelta(days=JWT_EXPIRE_DAYS),
         'iat': datetime.now(timezone.utc),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def client_ip_from_request(request: Request) -> str:
+    fwd = request.headers.get('x-forwarded-for')
+    if fwd:
+        return fwd.split(',')[0].strip()
+    if request.client:
+        return request.client.host
+    return "unknown"
+
+
+def to_user_public(u: dict) -> dict:
+    return {
+        "id": u["id"],
+        "pseudo": u["pseudo"],
+        "email": u["email"],
+        "photo": u.get("photo"),
+        "phone": u.get("phone"),
+        "reputation": u.get("reputation", 0),
+        "created_at": u["created_at"],
+        "is_admin": u.get("is_admin", False),
+        "banned": u.get("banned", False),
+        "consent_given": u.get("consent_given", False),
+        "consent_at": u.get("consent_at"),
+        "consent_version": u.get("consent_version", 0),
+    }
 
 
 async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depends(security)):
@@ -151,6 +227,7 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     try:
         payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = payload.get('user_id')
+        token_version = payload.get('tv', 0)
         if not user_id:
             raise HTTPException(status_code=401, detail="Token invalide")
     except jwt.PyJWTError:
@@ -159,6 +236,16 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     user = await db.users.find_one({"id": user_id}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=401, detail="Utilisateur introuvable")
+    if user.get("banned"):
+        raise HTTPException(status_code=403, detail="Compte banni")
+    if user.get("token_version", 0) != token_version:
+        raise HTTPException(status_code=401, detail="Session révoquée, reconnectez-vous")
+    return user
+
+
+async def require_admin(user=Depends(get_current_user)):
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Accès admin requis")
     return user
 
 
@@ -171,23 +258,31 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * R * math.asin(math.sqrt(a))
 
 
-def to_user_public(u: dict) -> dict:
-    return {
-        "id": u["id"],
-        "pseudo": u["pseudo"],
-        "email": u["email"],
-        "photo": u.get("photo"),
-        "reputation": u.get("reputation", 0),
-        "created_at": u["created_at"],
-        "is_admin": u.get("is_admin", False),
-        "banned": u.get("banned", False),
-    }
+async def log_audit(admin_id: str, admin_pseudo: str, action: str, target_type: str, target_id: str, details: str = ""):
+    await db.audit_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "admin_id": admin_id,
+        "admin_pseudo": admin_pseudo,
+        "action": action,
+        "target_type": target_type,
+        "target_id": target_id,
+        "details": details,
+        "date": datetime.now(timezone.utc),
+    })
 
 
-async def require_admin(user=Depends(get_current_user)):
-    if not user.get("is_admin"):
-        raise HTTPException(status_code=403, detail="Accès admin requis")
-    return user
+async def get_banned_words_set() -> set:
+    docs = await db.banned_words.find({}, {"_id": 0, "word": 1}).to_list(1000)
+    return {d["word"].lower() for d in docs}
+
+
+def contains_banned_word(text: str, banned: set) -> Optional[str]:
+    lowered = text.lower()
+    for w in banned:
+        # word boundary match
+        if re.search(rf"\b{re.escape(w)}\b", lowered):
+            return w
+    return None
 
 
 # ============= ROUTES =============
@@ -198,7 +293,7 @@ async def root():
 
 # ---- AUTH ----
 @api_router.post("/auth/register", response_model=AuthResponse)
-async def register(data: UserRegister):
+async def register(data: UserRegister, request: Request):
     existing = await db.users.find_one({"email": data.email.lower()})
     if existing:
         raise HTTPException(status_code=400, detail="Email déjà utilisé")
@@ -207,38 +302,168 @@ async def register(data: UserRegister):
     if pseudo_exists:
         raise HTTPException(status_code=400, detail="Pseudo déjà pris")
 
+    phone_exists = await db.users.find_one({"phone": data.phone})
+    if phone_exists:
+        raise HTTPException(status_code=400, detail="Numéro déjà utilisé")
+
     user_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    ip = client_ip_from_request(request)
+    dev = data.device or DeviceInfo()
     user_doc = {
         "id": user_id,
         "email": data.email.lower(),
         "pseudo": data.pseudo,
+        "phone": data.phone,
         "password": hash_password(data.password),
-        "photo": None,
+        "photo": data.photo,
         "reputation": 0,
         "favorites": [],
         "is_admin": False,
         "banned": False,
-        "created_at": datetime.now(timezone.utc),
+        "consent_given": False,
+        "consent_at": None,
+        "consent_version": 0,
+        "token_version": 0,
+        "last_login_at": now,
+        "last_login_ip": ip,
+        "last_device_model": dev.device_model,
+        "last_os": dev.os,
+        "last_os_version": dev.os_version,
+        "last_app_version": dev.app_version,
+        "created_at": now,
+        "created_ip": ip,
     }
     await db.users.insert_one(user_doc)
-    token = create_token(user_id)
+    await db.login_history.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "event": "register",
+        "ip": ip,
+        "os": dev.os,
+        "os_version": dev.os_version,
+        "device_model": dev.device_model,
+        "app_version": dev.app_version,
+        "date": now,
+    })
+    token = create_token(user_id, 0)
     return {"token": token, "user": to_user_public(user_doc)}
 
 
 @api_router.post("/auth/login", response_model=AuthResponse)
-async def login(data: UserLogin):
+async def login(data: UserLogin, request: Request):
     user = await db.users.find_one({"email": data.email.lower()})
     if not user or not verify_password(data.password, user["password"]):
         raise HTTPException(status_code=401, detail="Email ou mot de passe incorrect")
     if user.get("banned"):
         raise HTTPException(status_code=403, detail="Compte banni")
-    token = create_token(user["id"])
+
+    now = datetime.now(timezone.utc)
+    ip = client_ip_from_request(request)
+    dev = data.device or DeviceInfo()
+
+    await db.users.update_one({"id": user["id"]}, {"$set": {
+        "last_login_at": now,
+        "last_login_ip": ip,
+        "last_device_model": dev.device_model,
+        "last_os": dev.os,
+        "last_os_version": dev.os_version,
+        "last_app_version": dev.app_version,
+    }})
+    await db.login_history.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "event": "login",
+        "ip": ip,
+        "os": dev.os,
+        "os_version": dev.os_version,
+        "device_model": dev.device_model,
+        "app_version": dev.app_version,
+        "date": now,
+    })
+    # apply updates to dict for response
+    user["last_login_at"] = now
+    user["last_login_ip"] = ip
+
+    token = create_token(user["id"], user.get("token_version", 0))
     return {"token": token, "user": to_user_public(user)}
 
 
 @api_router.get("/auth/me", response_model=UserPublic)
 async def get_me(user=Depends(get_current_user)):
     return to_user_public(user)
+
+
+@api_router.post("/auth/consent")
+async def give_consent(body: ConsentBody, user=Depends(get_current_user)):
+    if not body.accepted:
+        raise HTTPException(status_code=400, detail="Le consentement est requis pour utiliser l'application")
+    now = datetime.now(timezone.utc)
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"consent_given": True, "consent_at": now, "consent_version": CONSENT_VERSION}}
+    )
+    await db.consent_log.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "user_pseudo": user["pseudo"],
+        "version": CONSENT_VERSION,
+        "accepted": True,
+        "date": now,
+    })
+    return {"ok": True, "consent_version": CONSENT_VERSION, "consent_at": now}
+
+
+# ---- ACTION LOG (user logs their own actions) ----
+@api_router.post("/log/action")
+async def log_user_action(body: ActionLogBody, request: Request, user=Depends(get_current_user)):
+    await db.action_log.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user["id"],
+        "user_pseudo": user["pseudo"],
+        "action_type": body.action_type,
+        "target_id": body.target_id,
+        "detail": body.detail,
+        "ip": client_ip_from_request(request),
+        "date": datetime.now(timezone.utc),
+    })
+    return {"ok": True}
+
+
+# ---- PRESENCE ----
+@api_router.post("/presence/ping")
+async def presence_ping(body: PresencePingBody, request: Request, user=Depends(get_current_user)):
+    now = datetime.now(timezone.utc)
+    await db.presence.update_one(
+        {"user_id": user["id"]},
+        {"$set": {
+            "user_id": user["id"],
+            "user_pseudo": user["pseudo"],
+            "last_seen_at": now,
+            "last_lat": body.latitude,
+            "last_lng": body.longitude,
+            "last_ip": client_ip_from_request(request),
+            "is_admin": user.get("is_admin", False),
+        }},
+        upsert=True,
+    )
+    return {"ok": True}
+
+
+# ---- MESSAGES (admin -> user) ----
+@api_router.get("/messages")
+async def get_my_messages(user=Depends(get_current_user)):
+    msgs = await db.messages.find({"user_id": user["id"]}, {"_id": 0}).sort("date", -1).to_list(200)
+    return msgs
+
+
+@api_router.post("/messages/{message_id}/read")
+async def mark_message_read(message_id: str, user=Depends(get_current_user)):
+    await db.messages.update_one(
+        {"id": message_id, "user_id": user["id"]},
+        {"$set": {"read": True, "read_at": datetime.now(timezone.utc)}}
+    )
+    return {"ok": True}
 
 
 # ---- PLUGS ----
@@ -267,6 +492,13 @@ async def recompute_plug_stats(plug_id: str):
 
 @api_router.post("/plugs", response_model=Plug)
 async def create_plug(data: PlugCreate, user=Depends(get_current_user)):
+    # banned words filter on name + description
+    banned = await get_banned_words_set()
+    for field_val in [data.nom, data.description]:
+        hit = contains_banned_word(field_val, banned)
+        if hit:
+            raise HTTPException(status_code=400, detail=f"Mot interdit détecté: '{hit}'")
+
     plug_id = str(uuid.uuid4())
     doc = {
         "id": plug_id,
@@ -297,7 +529,7 @@ async def list_plugs(
     lng: Optional[float] = None,
     categorie: Optional[str] = None,
     q: Optional[str] = None,
-    sort: str = "recent",  # recent | top | popular
+    sort: str = "recent",
     limit: int = 100,
 ):
     query = {}
@@ -348,6 +580,12 @@ async def create_review(data: ReviewCreate, user=Depends(get_current_user)):
     plug = await db.plugs.find_one({"id": data.plug_id})
     if not plug:
         raise HTTPException(status_code=404, detail="Plug introuvable")
+
+    # banned words filter on commentaire
+    banned = await get_banned_words_set()
+    hit = contains_banned_word(data.commentaire, banned)
+    if hit:
+        raise HTTPException(status_code=400, detail=f"Mot interdit détecté: '{hit}'. Modifie ton commentaire.")
 
     review_id = str(uuid.uuid4())
     doc = {
@@ -438,20 +676,9 @@ async def get_categories():
     ]
 
 
-# ---- ADMIN ROUTES ----
-async def log_audit(admin_id: str, admin_pseudo: str, action: str, target_type: str, target_id: str, details: str = ""):
-    await db.audit_logs.insert_one({
-        "id": str(uuid.uuid4()),
-        "admin_id": admin_id,
-        "admin_pseudo": admin_pseudo,
-        "action": action,
-        "target_type": target_type,
-        "target_id": target_id,
-        "details": details,
-        "date": datetime.now(timezone.utc),
-    })
-
-
+# ============================================
+# =========== ADMIN ROUTES ===================
+# ============================================
 @api_router.get("/admin/stats")
 async def admin_stats(admin=Depends(require_admin)):
     users_count = await db.users.count_documents({})
@@ -460,6 +687,9 @@ async def admin_stats(admin=Depends(require_admin)):
     reports_count = await db.reports.count_documents({})
     reported_reviews = await db.reviews.count_documents({"reported": True})
     banned_users = await db.users.count_documents({"banned": True})
+    consenting = await db.users.count_documents({"consent_given": True})
+    threshold = datetime.now(timezone.utc) - timedelta(seconds=PRESENCE_WINDOW_SECONDS)
+    online_now = await db.presence.count_documents({"last_seen_at": {"$gte": threshold}})
     return {
         "users": users_count,
         "plugs": plugs_count,
@@ -467,19 +697,19 @@ async def admin_stats(admin=Depends(require_admin)):
         "reports": reports_count,
         "reported_reviews": reported_reviews,
         "banned_users": banned_users,
+        "consenting_users": consenting,
+        "online_now": online_now,
     }
 
 
 @api_router.get("/admin/stats/extended")
 async def admin_stats_extended(admin=Depends(require_admin)):
-    # by category
     by_cat_cursor = db.plugs.aggregate([
         {"$group": {"_id": "$categorie", "count": {"$sum": 1}, "avg_rating": {"$avg": "$note_moyenne"}}},
         {"$sort": {"count": -1}},
     ])
     by_category = [{"category": d["_id"], "count": d["count"], "avg_rating": round(d.get("avg_rating") or 0, 2)} async for d in by_cat_cursor]
 
-    # top contributors
     top_cursor = db.reviews.aggregate([
         {"$group": {"_id": "$user_id", "pseudo": {"$first": "$user_pseudo"}, "count": {"$sum": 1}}},
         {"$sort": {"count": -1}},
@@ -487,7 +717,6 @@ async def admin_stats_extended(admin=Depends(require_admin)):
     ])
     top_contributors = [{"user_id": d["_id"], "pseudo": d["pseudo"], "count": d["count"]} async for d in top_cursor]
 
-    # last 7 days activity
     week_ago = datetime.now(timezone.utc) - timedelta(days=7)
     new_users_week = await db.users.count_documents({"created_at": {"$gte": week_ago}})
     new_reviews_week = await db.reviews.count_documents({"date": {"$gte": week_ago}})
@@ -515,6 +744,7 @@ async def admin_list_users(q: Optional[str] = None, admin=Depends(require_admin)
         query = {"$or": [
             {"pseudo": {"$regex": q, "$options": "i"}},
             {"email": {"$regex": q, "$options": "i"}},
+            {"phone": {"$regex": q, "$options": "i"}},
         ]}
     users = await db.users.find(query, {"_id": 0, "password": 0}).sort("created_at", -1).to_list(1000)
     return [UserPublic(**to_user_public(u)) for u in users]
@@ -531,16 +761,38 @@ async def admin_user_detail(user_id: str, admin=Depends(require_admin)):
     fav_plugs = []
     if favs:
         fav_plugs = await db.plugs.find({"id": {"$in": favs}}, {"_id": 0}).to_list(500)
+    login_hist = await db.login_history.find({"user_id": user_id}, {"_id": 0}).sort("date", -1).to_list(50)
+    actions = await db.action_log.find({"user_id": user_id}, {"_id": 0}).sort("date", -1).to_list(100)
+    messages = await db.messages.find({"user_id": user_id}, {"_id": 0}).sort("date", -1).to_list(50)
+    presence = await db.presence.find_one({"user_id": user_id}, {"_id": 0})
+
+    public = to_user_public(user)
     return {
-        "user": to_user_public(user),
+        "user": public,
+        "device_info": {
+            "last_login_at": user.get("last_login_at"),
+            "last_login_ip": user.get("last_login_ip"),
+            "last_os": user.get("last_os"),
+            "last_os_version": user.get("last_os_version"),
+            "last_device_model": user.get("last_device_model"),
+            "last_app_version": user.get("last_app_version"),
+            "created_ip": user.get("created_ip"),
+            "token_version": user.get("token_version", 0),
+        },
         "reviews": user_reviews,
         "plugs_created": user_plugs,
         "favorites": fav_plugs,
+        "login_history": login_hist,
+        "action_log": actions,
+        "messages": messages,
+        "presence": presence,
         "stats": {
             "total_reviews": len(user_reviews),
             "total_plugs_created": len(user_plugs),
             "total_favorites": len(fav_plugs),
             "reported_reviews": sum(1 for r in user_reviews if r.get("reported")),
+            "total_logins": len(login_hist),
+            "total_actions": len(actions),
         },
     }
 
@@ -548,6 +800,7 @@ async def admin_user_detail(user_id: str, admin=Depends(require_admin)):
 class AdminUserUpdate(BaseModel):
     pseudo: Optional[str] = None
     email: Optional[str] = None
+    phone: Optional[str] = None
     reputation: Optional[int] = None
 
 
@@ -561,6 +814,8 @@ async def admin_update_user(user_id: str, data: AdminUserUpdate, admin=Depends(r
         update["pseudo"] = data.pseudo
     if data.email is not None:
         update["email"] = data.email.lower()
+    if data.phone is not None:
+        update["phone"] = data.phone
     if data.reputation is not None:
         update["reputation"] = data.reputation
     if update:
@@ -576,9 +831,12 @@ async def admin_reset_password(user_id: str, admin=Depends(require_admin)):
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable")
     new_pwd = uuid.uuid4().hex[:10] + "!Aa"
-    await db.users.update_one({"id": user_id}, {"$set": {"password": hash_password(new_pwd)}})
+    await db.users.update_one(
+        {"id": user_id},
+        {"$set": {"password": hash_password(new_pwd)}, "$inc": {"token_version": 1}}
+    )
     await log_audit(admin["id"], admin["pseudo"], "reset_password", "user", user_id)
-    return {"new_password": new_pwd, "message": "Mot de passe réinitialisé. Communique-le à l'utilisateur."}
+    return {"new_password": new_pwd, "message": "Mot de passe réinitialisé. Sessions précédentes invalidées."}
 
 
 @api_router.post("/admin/users/{user_id}/ban")
@@ -589,20 +847,46 @@ async def admin_ban_user(user_id: str, admin=Depends(require_admin)):
     if user.get("is_admin"):
         raise HTTPException(status_code=400, detail="Impossible de bannir un admin")
     new_state = not user.get("banned", False)
-    await db.users.update_one({"id": user_id}, {"$set": {"banned": new_state}})
+    upd = {"$set": {"banned": new_state}}
+    if new_state:
+        upd["$inc"] = {"token_version": 1}  # also force logout on ban
+    await db.users.update_one({"id": user_id}, upd)
     await log_audit(admin["id"], admin["pseudo"], "ban" if new_state else "unban", "user", user_id)
     return {"banned": new_state}
 
 
-@api_router.post("/admin/users/{user_id}/promote")
-async def admin_promote_user(user_id: str, admin=Depends(require_admin)):
+@api_router.post("/admin/users/{user_id}/force-logout")
+async def admin_force_logout(user_id: str, admin=Depends(require_admin)):
     user = await db.users.find_one({"id": user_id})
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable")
-    new_state = not user.get("is_admin", False)
-    await db.users.update_one({"id": user_id}, {"$set": {"is_admin": new_state}})
-    await log_audit(admin["id"], admin["pseudo"], "promote" if new_state else "demote", "user", user_id)
-    return {"is_admin": new_state}
+    await db.users.update_one({"id": user_id}, {"$inc": {"token_version": 1}})
+    await log_audit(admin["id"], admin["pseudo"], "force_logout", "user", user_id)
+    return {"ok": True, "message": "Sessions actives révoquées"}
+
+
+@api_router.post("/admin/users/{user_id}/message")
+async def admin_send_message(user_id: str, body: AdminMessageBody, admin=Depends(require_admin)):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    msg_id = str(uuid.uuid4())
+    msg = {
+        "id": msg_id,
+        "user_id": user_id,
+        "from_admin_id": admin["id"],
+        "from_admin_pseudo": admin["pseudo"],
+        "title": body.title,
+        "body": body.body,
+        "severity": body.severity if body.severity in ("info", "warning", "critical") else "info",
+        "read": False,
+        "read_at": None,
+        "date": datetime.now(timezone.utc),
+    }
+    await db.messages.insert_one(msg)
+    await log_audit(admin["id"], admin["pseudo"], "send_message", "user", user_id, body.severity)
+    msg.pop("_id", None)
+    return msg
 
 
 @api_router.delete("/admin/users/{user_id}")
@@ -613,11 +897,70 @@ async def admin_delete_user(user_id: str, admin=Depends(require_admin)):
     if user.get("is_admin"):
         raise HTTPException(status_code=400, detail="Impossible de supprimer un admin")
     await db.reviews.delete_many({"user_id": user_id})
+    await db.action_log.delete_many({"user_id": user_id})
+    await db.login_history.delete_many({"user_id": user_id})
+    await db.messages.delete_many({"user_id": user_id})
+    await db.presence.delete_many({"user_id": user_id})
     await db.users.delete_one({"id": user_id})
     await log_audit(admin["id"], admin["pseudo"], "delete", "user", user_id, user.get("pseudo", ""))
     return {"ok": True}
 
 
+# ---- Banned words ----
+@api_router.get("/admin/banned-words")
+async def list_banned_words(admin=Depends(require_admin)):
+    words = await db.banned_words.find({}, {"_id": 0}).sort("word", 1).to_list(1000)
+    return words
+
+
+@api_router.post("/admin/banned-words")
+async def add_banned_word(body: BannedWordBody, admin=Depends(require_admin)):
+    w = body.word.strip().lower()
+    if not w:
+        raise HTTPException(status_code=400, detail="Mot vide")
+    existing = await db.banned_words.find_one({"word": w})
+    if existing:
+        raise HTTPException(status_code=400, detail="Déjà présent")
+    doc = {
+        "id": str(uuid.uuid4()),
+        "word": w,
+        "added_by": admin["pseudo"],
+        "date": datetime.now(timezone.utc),
+    }
+    await db.banned_words.insert_one(doc)
+    await log_audit(admin["id"], admin["pseudo"], "add_banned_word", "moderation", w)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.delete("/admin/banned-words/{word_id}")
+async def del_banned_word(word_id: str, admin=Depends(require_admin)):
+    res = await db.banned_words.delete_one({"id": word_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Mot introuvable")
+    await log_audit(admin["id"], admin["pseudo"], "del_banned_word", "moderation", word_id)
+    return {"ok": True}
+
+
+# ---- Presence (online users) ----
+@api_router.get("/admin/presence")
+async def admin_presence(admin=Depends(require_admin)):
+    threshold = datetime.now(timezone.utc) - timedelta(seconds=PRESENCE_WINDOW_SECONDS)
+    online = await db.presence.find(
+        {"last_seen_at": {"$gte": threshold}},
+        {"_id": 0}
+    ).sort("last_seen_at", -1).to_list(1000)
+    return online
+
+
+# ---- Messages sent by admin (history) ----
+@api_router.get("/admin/messages")
+async def admin_list_messages(admin=Depends(require_admin)):
+    msgs = await db.messages.find({}, {"_id": 0}).sort("date", -1).to_list(500)
+    return msgs
+
+
+# ---- Reviews moderation ----
 @api_router.get("/admin/reviews", response_model=List[Review])
 async def admin_list_reviews(reported_only: bool = False, q: Optional[str] = None, admin=Depends(require_admin)):
     query = {}
@@ -684,6 +1027,7 @@ async def admin_bulk_delete_reviews(ids: List[str], admin=Depends(require_admin)
     return {"ok": True, "deleted": len(ids)}
 
 
+# ---- Plugs moderation ----
 @api_router.get("/admin/plugs", response_model=List[Plug])
 async def admin_list_plugs(q: Optional[str] = None, admin=Depends(require_admin)):
     query = {}
@@ -729,15 +1073,18 @@ async def admin_delete_plug(plug_id: str, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+# ---- Audit log ----
 @api_router.get("/admin/audit")
 async def admin_audit_log(limit: int = 200, admin=Depends(require_admin)):
     logs = await db.audit_logs.find({}, {"_id": 0}).sort("date", -1).to_list(limit)
     return logs
 
 
+# ---- Export ----
 @api_router.get("/admin/export/{kind}")
 async def admin_export(kind: str, admin=Depends(require_admin)):
-    if kind not in ["users", "plugs", "reviews", "reports", "audit"]:
+    valid = ["users", "plugs", "reviews", "reports", "audit", "login_history", "action_log", "messages", "consent_log"]
+    if kind not in valid:
         raise HTTPException(status_code=400, detail="Type inconnu")
     coll_map = {
         "users": db.users,
@@ -745,12 +1092,16 @@ async def admin_export(kind: str, admin=Depends(require_admin)):
         "reviews": db.reviews,
         "reports": db.reports,
         "audit": db.audit_logs,
+        "login_history": db.login_history,
+        "action_log": db.action_log,
+        "messages": db.messages,
+        "consent_log": db.consent_log,
     }
     projection = {"_id": 0}
     if kind == "users":
         projection["password"] = 0
-    data = await coll_map[kind].find({}, projection).to_list(10000)
-    # Convert datetime objects to strings
+    data = await coll_map[kind].find({}, projection).to_list(50000)
+
     def conv(o):
         if isinstance(o, dict):
             return {k: conv(v) for k, v in o.items()}
@@ -781,7 +1132,6 @@ async def seed_data():
     if count > 0:
         return
     logger.info("Seeding plugs data...")
-    # Paris area sample plugs
     samples = [
         ("Streetwear Vintage Paris", "streetwear", "Friperie urbaine du Marais, pièces uniques et rares.", 48.8606, 2.3522, "12 rue de Rivoli, Paris"),
         ("Barber Shop Neon", "barber", "Coupes modernes et fades dans une ambiance néon.", 48.8738, 2.2950, "5 av. de la Grande Armée, Paris"),
@@ -817,6 +1167,51 @@ async def seed_data():
     logger.info(f"Seeded {len(samples)} plugs")
 
 
+async def seed_admin():
+    admin_email = "admin@plugslocaux.com"
+    existing = await db.users.find_one({"email": admin_email})
+    if existing:
+        if not existing.get("is_admin"):
+            await db.users.update_one({"email": admin_email}, {"$set": {"is_admin": True}})
+        # ensure required new fields
+        patch = {}
+        if "token_version" not in existing:
+            patch["token_version"] = 0
+        if "consent_given" not in existing:
+            patch["consent_given"] = True
+            patch["consent_at"] = datetime.now(timezone.utc)
+            patch["consent_version"] = CONSENT_VERSION
+        if patch:
+            await db.users.update_one({"email": admin_email}, {"$set": patch})
+        return
+    admin_doc = {
+        "id": str(uuid.uuid4()),
+        "email": admin_email,
+        "pseudo": "admin",
+        "phone": "0000000000",
+        "password": hash_password("Admin2026!"),
+        "photo": None,
+        "reputation": 999,
+        "favorites": [],
+        "is_admin": True,
+        "banned": False,
+        "consent_given": True,
+        "consent_at": datetime.now(timezone.utc),
+        "consent_version": CONSENT_VERSION,
+        "token_version": 0,
+        "last_login_at": None,
+        "last_login_ip": None,
+        "last_device_model": None,
+        "last_os": None,
+        "last_os_version": None,
+        "last_app_version": None,
+        "created_at": datetime.now(timezone.utc),
+        "created_ip": "seed",
+    }
+    await db.users.insert_one(admin_doc)
+    logger.info("Admin user seeded: admin@plugslocaux.com / Admin2026!")
+
+
 # Include router
 app.include_router(api_router)
 
@@ -828,40 +1223,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-logger = logging.getLogger(__name__)
-
-
-async def seed_admin():
-    admin_email = "admin@plugslocaux.com"
-    existing = await db.users.find_one({"email": admin_email})
-    if existing:
-        # ensure flag is set
-        if not existing.get("is_admin"):
-            await db.users.update_one({"email": admin_email}, {"$set": {"is_admin": True}})
-        return
-    admin_doc = {
-        "id": str(uuid.uuid4()),
-        "email": admin_email,
-        "pseudo": "admin",
-        "password": hash_password("Admin2026!"),
-        "photo": None,
-        "reputation": 999,
-        "favorites": [],
-        "is_admin": True,
-        "banned": False,
-        "created_at": datetime.now(timezone.utc),
-    }
-    await db.users.insert_one(admin_doc)
-    logger.info("Admin user seeded: admin@plugslocaux.com / Admin2026!")
-
 
 @app.on_event("startup")
 async def startup():
     await db.users.create_index("email", unique=True)
     await db.users.create_index("pseudo", unique=True)
+    await db.users.create_index("phone")
     await db.plugs.create_index("categorie")
     await db.reviews.create_index("plug_id")
+    await db.login_history.create_index("user_id")
+    await db.action_log.create_index("user_id")
+    await db.messages.create_index("user_id")
+    await db.presence.create_index("last_seen_at")
+    await db.banned_words.create_index("word", unique=True)
     await seed_data()
     await seed_admin()
 

@@ -11,7 +11,7 @@ import { useAuth } from "../../lib/auth";
 
 type Stats = {
   users: number; plugs: number; reviews: number; reports: number;
-  reported_reviews: number; banned_users: number;
+  reported_reviews: number; banned_users: number; consenting_users?: number; online_now?: number;
 };
 type Extended = {
   by_category: { category: string; count: number; avg_rating: number }[];
@@ -21,12 +21,14 @@ type Extended = {
 };
 
 const SECTIONS = [
+  { id: "presence", title: "Présence en direct", desc: "Voir qui est connecté maintenant", icon: "radio", color: "#22D3EE" },
   { id: "reports", title: "Signalements", desc: "Modérer les avis signalés", icon: "flag", color: "#EF4444" },
   { id: "reviews", title: "Avis", desc: "Gérer & modifier tous les avis", icon: "chatbubbles", color: "#3B82F6" },
   { id: "plugs", title: "Plugs", desc: "Modifier & supprimer les plugs", icon: "storefront", color: "#F59E0B" },
-  { id: "users", title: "Utilisateurs", desc: "Bannir, promouvoir, éditer", icon: "people", color: "#10B981" },
+  { id: "users", title: "Utilisateurs", desc: "Bannir, force-logout, éditer", icon: "people", color: "#10B981" },
+  { id: "banned-words", title: "Mots interdits", desc: "Filtre auto des avis & plugs", icon: "ban", color: "#F97316" },
   { id: "audit", title: "Journal d'audit", desc: "Historique des actions admin", icon: "document-text", color: "#A78BFA" },
-  { id: "export", title: "Export", desc: "Télécharger les données (JSON)", icon: "download", color: "#06B6D4" },
+  { id: "export", title: "Export", desc: "Télécharger toutes les données (JSON)", icon: "download", color: "#06B6D4" },
 ];
 
 export default function AdminDashboard() {
@@ -122,6 +124,16 @@ export default function AdminDashboard() {
                 <Ionicons name="shield" size={18} color={Colors.accent} />
                 <Text style={styles.statNum}>{extended?.admins_count ?? 0}</Text>
                 <Text style={styles.statLabel}>Admins</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Ionicons name="radio" size={18} color="#22D3EE" />
+                <Text style={[styles.statNum, { color: "#22D3EE" }]}>{stats?.online_now ?? 0}</Text>
+                <Text style={styles.statLabel}>En ligne</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Ionicons name="checkmark-done" size={18} color={Colors.accent} />
+                <Text style={styles.statNum}>{stats?.consenting_users ?? 0}</Text>
+                <Text style={styles.statLabel}>Consentements</Text>
               </View>
             </View>
 

@@ -10,8 +10,13 @@ export default function Index() {
 
   useEffect(() => {
     if (loading) return;
-    if (user) router.replace("/(tabs)");
-    else router.replace("/(auth)/login");
+    if (!user) {
+      router.replace("/(auth)/login");
+    } else if (!user.consent_given) {
+      router.replace("/consent");
+    } else {
+      router.replace("/(tabs)");
+    }
   }, [user, loading]);
 
   return (

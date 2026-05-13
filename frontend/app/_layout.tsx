@@ -24,6 +24,8 @@ function RootNav() {
       <Stack.Screen name="index" />
       <Stack.Screen name="(auth)" />
       <Stack.Screen name="(tabs)" />
+      <Stack.Screen name="consent" options={{ presentation: "modal", gestureEnabled: false }} />
+      <Stack.Screen name="messages" options={{ presentation: "card" }} />
       <Stack.Screen name="plug/[id]" options={{ presentation: "card" }} />
       <Stack.Screen name="compare" options={{ presentation: "modal" }} />
       <Stack.Screen name="add-plug" options={{ presentation: "modal" }} />

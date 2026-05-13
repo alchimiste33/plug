@@ -32,7 +32,7 @@ export default function Login() {
     setLoading(true);
     try {
       await signIn(email.trim(), password);
-      router.replace("/(tabs)");
+      router.replace("/");
     } catch (err: any) {
       Alert.alert("Connexion échouée", err?.response?.data?.detail || "Erreur de connexion");
     } finally {

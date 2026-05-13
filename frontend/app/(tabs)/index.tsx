@@ -13,7 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
 import { useRouter, useFocusEffect } from "expo-router";
-import { api, Plug } from "../../lib/api";
+import { api, Plug, pingPresence, logAction } from "../../lib/api";
 import { Colors, darkMapStyle } from "../../lib/colors";
 import PlugCard, { CATEGORY_ICONS, CATEGORY_NAMES } from "../../components/PlugCard";
 import { useCompare } from "../../lib/CompareContext";
@@ -90,8 +90,19 @@ export default function HomeScreen() {
       const lat = userCoords?.latitude ?? DEFAULT_REGION.latitude;
       const lng = userCoords?.longitude ?? DEFAULT_REGION.longitude;
       fetchPlugs(lat, lng, category);
+      pingPresence(lat, lng);
     }, [category, userCoords])
   );
+
+  // Auto-ping presence every 60s while screen mounted
+  useEffect(() => {
+    const i = setInterval(() => {
+      const lat = userCoords?.latitude ?? DEFAULT_REGION.latitude;
+      const lng = userCoords?.longitude ?? DEFAULT_REGION.longitude;
+      pingPresence(lat, lng);
+    }, 60000);
+    return () => clearInterval(i);
+  }, [userCoords]);
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>

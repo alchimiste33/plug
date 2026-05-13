@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { api, Plug } from "../../lib/api";
+import { api, Plug, logAction } from "../../lib/api";
 import { Colors } from "../../lib/colors";
 import PlugCard from "../../components/PlugCard";
 
@@ -51,6 +51,9 @@ export default function SearchScreen() {
       if (cat !== "Tous") params.categorie = cat;
       const { data } = await api.get<Plug[]>("/plugs", { params });
       setPlugs(data);
+      if (q || cat !== "Tous") {
+        logAction("search", undefined, `q=${q || ""} cat=${cat} sort=${sort}`);
+      }
     } catch (e) {
       console.log(e);
     } finally {

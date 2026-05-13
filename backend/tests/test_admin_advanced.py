@@ -106,7 +106,9 @@ class TestAdminUsersAdvanced:
         # create disposable
         uid = uuid.uuid4().hex[:8]
         creds = {"email": f"TEST_upd_{uid}@example.com",
-                 "password": "Pwd12345!", "pseudo": f"TEST_upd_{uid}"}
+                 "password": "Pwd12345!", "pseudo": f"TEST_upd_{uid}",
+                 "phone": f"+33615{uid[:7]}",
+                 "photo": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="}
         reg = session.post(f"{api_url}/auth/register", json=creds).json()
         target_id = reg["user"]["id"]
 
@@ -145,7 +147,9 @@ class TestAdminUsersAdvanced:
     def test_admin_reset_password_and_login(self, api_url, admin_headers, session):
         uid = uuid.uuid4().hex[:8]
         creds = {"email": f"TEST_rst_{uid}@example.com",
-                 "password": "Pwd12345!", "pseudo": f"TEST_rst_{uid}"}
+                 "password": "Pwd12345!", "pseudo": f"TEST_rst_{uid}",
+                 "phone": f"+33616{uid[:7]}",
+                 "photo": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="}
         reg = session.post(f"{api_url}/auth/register", json=creds).json()
         target_id = reg["user"]["id"]
 

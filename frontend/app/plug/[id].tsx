@@ -15,7 +15,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
-import { api, Plug, Review } from "../../lib/api";
+import { api, Plug, Review, logAction } from "../../lib/api";
 import { Colors } from "../../lib/colors";
 import { CATEGORY_NAMES } from "../../components/PlugCard";
 import { useCompare } from "../../lib/CompareContext";
@@ -47,6 +47,7 @@ export default function PlugDetail() {
       setPlug(p.data);
       setReviews(r.data);
       setIsFav(favs.data.some((f) => f.id === id));
+      logAction("view_plug", id, p.data?.nom);
     } catch (e) {
       console.log(e);
     } finally {
@@ -85,8 +86,9 @@ export default function PlugDetail() {
 
   const toggleFav = async () => {
     try {
-      await api.post(`/favorites/${id}`);
+      const { data } = await api.post(`/favorites/${id}`);
       setIsFav(!isFav);
+      logAction(data.action === "added" ? "fav_add" : "fav_remove", id);
     } catch (e: any) {
       Alert.alert("Erreur", "Connecte-toi pour ajouter aux favoris");
     }

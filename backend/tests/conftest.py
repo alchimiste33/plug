@@ -53,6 +53,8 @@ def user_creds():
         "email": f"test_user_{uid}@example.com",
         "password": "TestPass123!",
         "pseudo": f"test_{uid}",
+        "phone": f"+331{uid[:8]}",
+        "photo": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
     }
 
 

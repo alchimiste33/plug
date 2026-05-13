@@ -1,12 +1,20 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { api, TOKEN_KEY, USER_KEY, User } from "./api";
+import { api, TOKEN_KEY, USER_KEY, User, getDeviceInfo } from "./api";
+
+type SignUpInput = {
+  email: string;
+  password: string;
+  pseudo: string;
+  phone: string;
+  photo: string; // base64 mandatory
+};
 
 type AuthContextType = {
   user: User | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string, pseudo: string) => Promise<void>;
+  signUp: (data: SignUpInput) => Promise<void>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
 };
@@ -24,7 +32,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const storedUser = await AsyncStorage.getItem(USER_KEY);
         if (token && storedUser) {
           setUser(JSON.parse(storedUser));
-          // verify token still valid
           try {
             const { data } = await api.get<User>("/auth/me");
             setUser(data);
@@ -42,14 +49,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signIn = async (email: string, password: string) => {
-    const { data } = await api.post("/auth/login", { email, password });
+    const { data } = await api.post("/auth/login", {
+      email,
+      password,
+      device: getDeviceInfo(),
+    });
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     await AsyncStorage.setItem(USER_KEY, JSON.stringify(data.user));
     setUser(data.user);
   };
 
-  const signUp = async (email: string, password: string, pseudo: string) => {
-    const { data } = await api.post("/auth/register", { email, password, pseudo });
+  const signUp = async (input: SignUpInput) => {
+    const { data } = await api.post("/auth/register", {
+      email: input.email,
+      password: input.password,
+      pseudo: input.pseudo,
+      phone: input.phone,
+      photo: input.photo,
+      device: getDeviceInfo(),
+    });
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     await AsyncStorage.setItem(USER_KEY, JSON.stringify(data.user));
     setUser(data.user);

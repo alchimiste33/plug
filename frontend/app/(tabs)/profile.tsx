@@ -70,6 +70,13 @@ export default function ProfileScreen() {
         <View style={styles.headerRow}>
           <Text style={styles.title}>Profil</Text>
           <View style={{ flexDirection: "row", gap: 8 }}>
+            <TouchableOpacity
+              testID="messages-btn"
+              onPress={() => router.push("/messages" as any)}
+              style={styles.iconBtn}
+            >
+              <Ionicons name="mail" size={20} color={Colors.text} />
+            </TouchableOpacity>
             {user.is_admin && (
               <TouchableOpacity
                 testID="admin-panel-btn"
