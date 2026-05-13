@@ -439,6 +439,19 @@ async def get_categories():
 
 
 # ---- ADMIN ROUTES ----
+async def log_audit(admin_id: str, admin_pseudo: str, action: str, target_type: str, target_id: str, details: str = ""):
+    await db.audit_logs.insert_one({
+        "id": str(uuid.uuid4()),
+        "admin_id": admin_id,
+        "admin_pseudo": admin_pseudo,
+        "action": action,
+        "target_type": target_type,
+        "target_id": target_id,
+        "details": details,
+        "date": datetime.now(timezone.utc),
+    })
+
+
 @api_router.get("/admin/stats")
 async def admin_stats(admin=Depends(require_admin)):
     users_count = await db.users.count_documents({})
@@ -457,10 +470,115 @@ async def admin_stats(admin=Depends(require_admin)):
     }
 
 
+@api_router.get("/admin/stats/extended")
+async def admin_stats_extended(admin=Depends(require_admin)):
+    # by category
+    by_cat_cursor = db.plugs.aggregate([
+        {"$group": {"_id": "$categorie", "count": {"$sum": 1}, "avg_rating": {"$avg": "$note_moyenne"}}},
+        {"$sort": {"count": -1}},
+    ])
+    by_category = [{"category": d["_id"], "count": d["count"], "avg_rating": round(d.get("avg_rating") or 0, 2)} async for d in by_cat_cursor]
+
+    # top contributors
+    top_cursor = db.reviews.aggregate([
+        {"$group": {"_id": "$user_id", "pseudo": {"$first": "$user_pseudo"}, "count": {"$sum": 1}}},
+        {"$sort": {"count": -1}},
+        {"$limit": 10},
+    ])
+    top_contributors = [{"user_id": d["_id"], "pseudo": d["pseudo"], "count": d["count"]} async for d in top_cursor]
+
+    # last 7 days activity
+    week_ago = datetime.now(timezone.utc) - timedelta(days=7)
+    new_users_week = await db.users.count_documents({"created_at": {"$gte": week_ago}})
+    new_reviews_week = await db.reviews.count_documents({"date": {"$gte": week_ago}})
+    new_plugs_week = await db.plugs.count_documents({"created_at": {"$gte": week_ago}})
+
+    admins_count = await db.users.count_documents({"is_admin": True})
+    avg_rating_all = await db.plugs.aggregate([{"$group": {"_id": None, "avg": {"$avg": "$note_moyenne"}}}]).to_list(1)
+    avg_global = round(avg_rating_all[0]["avg"], 2) if avg_rating_all else 0
+
+    return {
+        "by_category": by_category,
+        "top_contributors": top_contributors,
+        "new_users_week": new_users_week,
+        "new_reviews_week": new_reviews_week,
+        "new_plugs_week": new_plugs_week,
+        "admins_count": admins_count,
+        "avg_global_rating": avg_global,
+    }
+
+
 @api_router.get("/admin/users", response_model=List[UserPublic])
-async def admin_list_users(admin=Depends(require_admin)):
-    users = await db.users.find({}, {"_id": 0, "password": 0}).sort("created_at", -1).to_list(1000)
+async def admin_list_users(q: Optional[str] = None, admin=Depends(require_admin)):
+    query = {}
+    if q:
+        query = {"$or": [
+            {"pseudo": {"$regex": q, "$options": "i"}},
+            {"email": {"$regex": q, "$options": "i"}},
+        ]}
+    users = await db.users.find(query, {"_id": 0, "password": 0}).sort("created_at", -1).to_list(1000)
     return [UserPublic(**to_user_public(u)) for u in users]
+
+
+@api_router.get("/admin/users/{user_id}/detail")
+async def admin_user_detail(user_id: str, admin=Depends(require_admin)):
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "password": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    user_reviews = await db.reviews.find({"user_id": user_id}, {"_id": 0}).sort("date", -1).to_list(500)
+    user_plugs = await db.plugs.find({"created_by": user_id}, {"_id": 0}).to_list(500)
+    favs = user.get("favorites", [])
+    fav_plugs = []
+    if favs:
+        fav_plugs = await db.plugs.find({"id": {"$in": favs}}, {"_id": 0}).to_list(500)
+    return {
+        "user": to_user_public(user),
+        "reviews": user_reviews,
+        "plugs_created": user_plugs,
+        "favorites": fav_plugs,
+        "stats": {
+            "total_reviews": len(user_reviews),
+            "total_plugs_created": len(user_plugs),
+            "total_favorites": len(fav_plugs),
+            "reported_reviews": sum(1 for r in user_reviews if r.get("reported")),
+        },
+    }
+
+
+class AdminUserUpdate(BaseModel):
+    pseudo: Optional[str] = None
+    email: Optional[str] = None
+    reputation: Optional[int] = None
+
+
+@api_router.put("/admin/users/{user_id}")
+async def admin_update_user(user_id: str, data: AdminUserUpdate, admin=Depends(require_admin)):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    update = {}
+    if data.pseudo is not None:
+        update["pseudo"] = data.pseudo
+    if data.email is not None:
+        update["email"] = data.email.lower()
+    if data.reputation is not None:
+        update["reputation"] = data.reputation
+    if update:
+        await db.users.update_one({"id": user_id}, {"$set": update})
+    await log_audit(admin["id"], admin["pseudo"], "update", "user", user_id, str(update))
+    updated = await db.users.find_one({"id": user_id}, {"_id": 0, "password": 0})
+    return to_user_public(updated)
+
+
+@api_router.post("/admin/users/{user_id}/reset-password")
+async def admin_reset_password(user_id: str, admin=Depends(require_admin)):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    new_pwd = uuid.uuid4().hex[:10] + "!Aa"
+    await db.users.update_one({"id": user_id}, {"$set": {"password": hash_password(new_pwd)}})
+    await log_audit(admin["id"], admin["pseudo"], "reset_password", "user", user_id)
+    return {"new_password": new_pwd, "message": "Mot de passe réinitialisé. Communique-le à l'utilisateur."}
 
 
 @api_router.post("/admin/users/{user_id}/ban")
@@ -472,6 +590,7 @@ async def admin_ban_user(user_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=400, detail="Impossible de bannir un admin")
     new_state = not user.get("banned", False)
     await db.users.update_one({"id": user_id}, {"$set": {"banned": new_state}})
+    await log_audit(admin["id"], admin["pseudo"], "ban" if new_state else "unban", "user", user_id)
     return {"banned": new_state}
 
 
@@ -482,6 +601,7 @@ async def admin_promote_user(user_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=404, detail="Utilisateur introuvable")
     new_state = not user.get("is_admin", False)
     await db.users.update_one({"id": user_id}, {"$set": {"is_admin": new_state}})
+    await log_audit(admin["id"], admin["pseudo"], "promote" if new_state else "demote", "user", user_id)
     return {"is_admin": new_state}
 
 
@@ -494,14 +614,43 @@ async def admin_delete_user(user_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=400, detail="Impossible de supprimer un admin")
     await db.reviews.delete_many({"user_id": user_id})
     await db.users.delete_one({"id": user_id})
+    await log_audit(admin["id"], admin["pseudo"], "delete", "user", user_id, user.get("pseudo", ""))
     return {"ok": True}
 
 
 @api_router.get("/admin/reviews", response_model=List[Review])
-async def admin_list_reviews(reported_only: bool = False, admin=Depends(require_admin)):
-    query = {"reported": True} if reported_only else {}
+async def admin_list_reviews(reported_only: bool = False, q: Optional[str] = None, admin=Depends(require_admin)):
+    query = {}
+    if reported_only:
+        query["reported"] = True
+    if q:
+        query["$or"] = [
+            {"commentaire": {"$regex": q, "$options": "i"}},
+            {"user_pseudo": {"$regex": q, "$options": "i"}},
+        ]
     reviews = await db.reviews.find(query, {"_id": 0}).sort("date", -1).to_list(1000)
     return [Review(**r) for r in reviews]
+
+
+class AdminReviewUpdate(BaseModel):
+    note: Optional[int] = Field(default=None, ge=1, le=5)
+    commentaire: Optional[str] = None
+    reported: Optional[bool] = None
+
+
+@api_router.put("/admin/reviews/{review_id}")
+async def admin_update_review(review_id: str, data: AdminReviewUpdate, admin=Depends(require_admin)):
+    review = await db.reviews.find_one({"id": review_id})
+    if not review:
+        raise HTTPException(status_code=404, detail="Avis introuvable")
+    update = {k: v for k, v in data.dict().items() if v is not None}
+    if update:
+        await db.reviews.update_one({"id": review_id}, {"$set": update})
+        if "note" in update:
+            await recompute_plug_stats(review["plug_id"])
+    await log_audit(admin["id"], admin["pseudo"], "update", "review", review_id, str(update))
+    updated = await db.reviews.find_one({"id": review_id}, {"_id": 0})
+    return Review(**updated)
 
 
 @api_router.delete("/admin/reviews/{review_id}")
@@ -511,19 +660,62 @@ async def admin_delete_review(review_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=404, detail="Avis introuvable")
     await db.reviews.delete_one({"id": review_id})
     await recompute_plug_stats(review["plug_id"])
+    await log_audit(admin["id"], admin["pseudo"], "delete", "review", review_id)
     return {"ok": True}
 
 
 @api_router.post("/admin/reviews/{review_id}/approve")
 async def admin_approve_review(review_id: str, admin=Depends(require_admin)):
     await db.reviews.update_one({"id": review_id}, {"$set": {"reported": False}})
+    await log_audit(admin["id"], admin["pseudo"], "approve", "review", review_id)
     return {"ok": True}
 
 
+@api_router.post("/admin/reviews/bulk-delete")
+async def admin_bulk_delete_reviews(ids: List[str], admin=Depends(require_admin)):
+    if not ids:
+        raise HTTPException(status_code=400, detail="Aucun ID fourni")
+    reviews = await db.reviews.find({"id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+    plug_ids = list({r["plug_id"] for r in reviews})
+    await db.reviews.delete_many({"id": {"$in": ids}})
+    for pid in plug_ids:
+        await recompute_plug_stats(pid)
+    await log_audit(admin["id"], admin["pseudo"], "bulk_delete", "review", ",".join(ids[:5]), f"{len(ids)} reviews")
+    return {"ok": True, "deleted": len(ids)}
+
+
 @api_router.get("/admin/plugs", response_model=List[Plug])
-async def admin_list_plugs(admin=Depends(require_admin)):
-    plugs = await db.plugs.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+async def admin_list_plugs(q: Optional[str] = None, admin=Depends(require_admin)):
+    query = {}
+    if q:
+        query = {"$or": [
+            {"nom": {"$regex": q, "$options": "i"}},
+            {"adresse": {"$regex": q, "$options": "i"}},
+        ]}
+    plugs = await db.plugs.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
     return [Plug(**p) for p in plugs]
+
+
+class AdminPlugUpdate(BaseModel):
+    nom: Optional[str] = None
+    description: Optional[str] = None
+    categorie: Optional[str] = None
+    adresse: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
+@api_router.put("/admin/plugs/{plug_id}")
+async def admin_update_plug(plug_id: str, data: AdminPlugUpdate, admin=Depends(require_admin)):
+    plug = await db.plugs.find_one({"id": plug_id})
+    if not plug:
+        raise HTTPException(status_code=404, detail="Plug introuvable")
+    update = {k: v for k, v in data.dict().items() if v is not None}
+    if update:
+        await db.plugs.update_one({"id": plug_id}, {"$set": update})
+    await log_audit(admin["id"], admin["pseudo"], "update", "plug", plug_id, str(update))
+    updated = await db.plugs.find_one({"id": plug_id}, {"_id": 0})
+    return Plug(**updated)
 
 
 @api_router.delete("/admin/plugs/{plug_id}")
@@ -533,7 +725,42 @@ async def admin_delete_plug(plug_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=404, detail="Plug introuvable")
     await db.plugs.delete_one({"id": plug_id})
     await db.reviews.delete_many({"plug_id": plug_id})
+    await log_audit(admin["id"], admin["pseudo"], "delete", "plug", plug_id, plug.get("nom", ""))
     return {"ok": True}
+
+
+@api_router.get("/admin/audit")
+async def admin_audit_log(limit: int = 200, admin=Depends(require_admin)):
+    logs = await db.audit_logs.find({}, {"_id": 0}).sort("date", -1).to_list(limit)
+    return logs
+
+
+@api_router.get("/admin/export/{kind}")
+async def admin_export(kind: str, admin=Depends(require_admin)):
+    if kind not in ["users", "plugs", "reviews", "reports", "audit"]:
+        raise HTTPException(status_code=400, detail="Type inconnu")
+    coll_map = {
+        "users": db.users,
+        "plugs": db.plugs,
+        "reviews": db.reviews,
+        "reports": db.reports,
+        "audit": db.audit_logs,
+    }
+    projection = {"_id": 0}
+    if kind == "users":
+        projection["password"] = 0
+    data = await coll_map[kind].find({}, projection).to_list(10000)
+    # Convert datetime objects to strings
+    def conv(o):
+        if isinstance(o, dict):
+            return {k: conv(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [conv(i) for i in o]
+        if isinstance(o, datetime):
+            return o.isoformat()
+        return o
+    await log_audit(admin["id"], admin["pseudo"], "export", kind, "all")
+    return {"kind": kind, "count": len(data), "data": conv(data)}
 
 
 @api_router.get("/admin/reports")

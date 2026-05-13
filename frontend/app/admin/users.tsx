@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from "react";
 import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Alert,
+  View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Alert, TextInput,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -14,16 +14,128 @@ export default function AdminUsers() {
   const router = useRouter();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
+  const [q, setQ] = useState("");
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get<AdminUser[]>("/admin/users");
+      const { data } = await api.get<AdminUser[]>("/admin/users", { params: q ? { q } : {} });
       setUsers(data);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [q]);
+
+  useFocusEffect(useCallback(() => { fetchUsers(); }, [fetchUsers]));
+
+  return (
+    <SafeAreaView style={styles.container} edges={["top"]}>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
+          <Ionicons name="chevron-back" size={22} color={Colors.text} />
+        </TouchableOpacity>
+        <Text style={styles.title}>Utilisateurs ({users.length})</Text>
+        <View style={styles.iconBtn} />
+      </View>
+
+      <View style={styles.searchBox}>
+        <Ionicons name="search" size={16} color={Colors.textDim} />
+        <TextInput
+          testID="users-search"
+          style={styles.searchInput}
+          placeholder="Pseudo ou email..."
+          placeholderTextColor={Colors.textDim}
+          value={q}
+          onChangeText={setQ}
+          autoCapitalize="none"
+        />
+      </View>
+
+      {loading ? (
+        <ActivityIndicator color={Colors.accent} style={{ marginTop: 24 }} />
+      ) : (
+        <FlatList
+          data={users}
+          keyExtractor={(it) => it.id}
+          contentContainerStyle={{ padding: 20, paddingBottom: 60 }}
+          ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+          renderItem={({ item }) => (
+            <TouchableOpacity
+              testID={`user-${item.id}`}
+              style={[styles.card, item.banned && styles.cardBanned]}
+              onPress={() => router.push(`/admin/user/${item.id}` as any)}
+            >
+              <View style={styles.avatar}>
+                <Text style={styles.avatarText}>{item.pseudo.slice(0, 2).toUpperCase()}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <View style={styles.nameRow}>
+                  <Text style={styles.pseudo}>{item.pseudo}</Text>
+                  {item.is_admin && (
+                    <View style={styles.adminPill}>
+                      <Text style={styles.adminPillText}>ADMIN</Text>
+                    </View>
+                  )}
+                  {item.banned && (
+                    <View style={styles.banPill}>
+                      <Text style={styles.banPillText}>BANNI</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.email}>{item.email}</Text>
+                <Text style={styles.rep}>Réputation: {item.reputation}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={Colors.textDim} />
+            </TouchableOpacity>
+          )}
+          ListEmptyComponent={() => <Text style={styles.empty}>Aucun utilisateur</Text>}
+        />
+      )}
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: Colors.bg },
+  header: {
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+    paddingHorizontal: 16, paddingVertical: 12,
+  },
+  title: { color: Colors.text, fontSize: 18, fontWeight: "800" },
+  iconBtn: {
+    width: 40, height: 40, borderRadius: 12,
+    backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border,
+    alignItems: "center", justifyContent: "center",
+  },
+  searchBox: {
+    marginHorizontal: 20, marginBottom: 6,
+    flexDirection: "row", alignItems: "center", gap: 8,
+    backgroundColor: Colors.surface, borderRadius: 12, paddingHorizontal: 12,
+    borderWidth: 1, borderColor: Colors.border,
+  },
+  searchInput: { flex: 1, color: Colors.text, paddingVertical: 10, fontSize: 14 },
+  card: {
+    flexDirection: "row", alignItems: "center", gap: 12,
+    backgroundColor: Colors.surface, borderRadius: 14, padding: 12,
+    borderWidth: 1, borderColor: Colors.border,
+  },
+  cardBanned: { opacity: 0.6, borderColor: Colors.error },
+  avatar: {
+    width: 44, height: 44, borderRadius: 22,
+    backgroundColor: Colors.accent,
+    alignItems: "center", justifyContent: "center",
+  },
+  avatarText: { color: Colors.bg, fontWeight: "800" },
+  nameRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
+  pseudo: { color: Colors.text, fontWeight: "700", fontSize: 14 },
+  adminPill: { backgroundColor: Colors.accent, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  adminPillText: { color: Colors.bg, fontSize: 9, fontWeight: "800" },
+  banPill: { backgroundColor: Colors.error, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  banPillText: { color: Colors.text, fontSize: 9, fontWeight: "800" },
+  email: { color: Colors.textMuted, fontSize: 11, marginTop: 2 },
+  rep: { color: Colors.textDim, fontSize: 10, marginTop: 2 },
+  empty: { color: Colors.textDim, textAlign: "center", marginTop: 32 },
+});
 
   useFocusEffect(useCallback(() => { fetchUsers(); }, [fetchUsers]));
 
